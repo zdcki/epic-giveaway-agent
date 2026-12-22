@@ -1,8 +1,9 @@
 name: Daily Epic giveaway email
 
 on:
-  # 16:07 UTC is 19:07 in Moscow. Running a few minutes past the hour
-  # helps avoid GitHub's documented congestion around the top of the hour.
+  # Run tests on every code update; sending is reserved for schedule/manual runs.
+  push:
+    branches: [main]
   schedule:
     - cron: "7 16 * * *"
   workflow_dispatch:
@@ -15,28 +16,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run automated tests
+        run: python -m unittest discover -s tests -v
+
   send-daily-email:
+    if: github.event_name != 'push'
+    needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Run automated tests
-        run: python -m unittest discover -s tests -v
-
       - name: Check Epic and send email
         env:
           SMTP_HOST: smtp.gmail.com
           SMTP_PORT: "465"
-          SMTP_USER: \${{ secrets.SMTP_USER }}
-          SMTP_PASSWORD: \${{ secrets.SMTP_PASSWORD }}
-          MAIL_TO: \${{ secrets.MAIL_TO }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
           EPIC_COUNTRY: RU
           EPIC_LOCALE: ru-RU
         run: python epic_agent.py
