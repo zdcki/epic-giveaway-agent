@@ -46,6 +46,8 @@ Settings → Secrets and variables → Actions → New repository secret
 
 ## Получатели и регион
 
+Для Gmail SMTP используется `smtp.gmail.com:587` с STARTTLS. В workflow уже заданы `SMTP_PORT=587` и `SMTP_SECURITY=starttls`. Для Gmail также поддерживается порт 465 с SSL, если он нужен для другого окружения.
+
 В проект уже заложены следующие адреса как целевые получатели: `zenushkindima513@gmail.com` и `zenushkin.dima@mail.ru`. Их нужно вставить в секрет `MAIL_TO` в указанном выше формате. Сейчас регион магазина установлен как `RU`; если регион твоего аккаунта Epic другой, поменяй `EPIC_COUNTRY` и `EPIC_LOCALE` в `.github/workflows/daily.yml`.
 
 ## Первый запуск
