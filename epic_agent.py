@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Daily checker for Epic's short-lived (Mystery Game) free-game promotion.
 
-Uses Epic's public Store catalog endpoint and Gmail SMTP. No third-party
+Uses Epic's public Store catalog endpoint and the Gmail API. No third-party
 Python dependencies are required.
 """
 from __future__ import annotations
 
+import base64
 import html
 import json
 import os
-import smtplib
-import ssl
 import sys
 import time
 from dataclasses import dataclass
@@ -18,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -178,44 +178,102 @@ def recipients() -> list[str]:
     return values
 
 
+def response_error(exc: HTTPError) -> str:
+    """Return a compact API error without exposing request credentials."""
+    try:
+        payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        error = payload.get("error", {})
+        if isinstance(error, dict):
+            return str(error.get("message") or error.get("status") or error)
+        return str(error or payload)
+    except (ValueError, TypeError):
+        return f"HTTP {exc.code}"
+
+
+def get_gmail_access_token() -> str:
+    """Exchange the stored OAuth refresh token for a short-lived access token."""
+    form = urlencode({
+        "client_id": required_env("GMAIL_CLIENT_ID"),
+        "client_secret": required_env("GMAIL_CLIENT_SECRET"),
+        "refresh_token": required_env("GMAIL_REFRESH_TOKEN"),
+        "grant_type": "refresh_token",
+    }).encode("utf-8")
+    request = Request(
+        "https://oauth2.googleapis.com/token",
+        data=form,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=30) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            token = payload.get("access_token")
+            if not token:
+                raise RuntimeError("Google OAuth не вернул access_token")
+            return str(token)
+        except HTTPError as exc:
+            raise RuntimeError(
+                f"Google OAuth вернул HTTP {exc.code}: {response_error(exc)}"
+            ) from None
+        except (URLError, TimeoutError, ValueError) as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Не удалось получить токен Gmail API: {last_error}")
+
+
 def send_email(subject: str, plain_body: str, html_body: str) -> None:
     message = EmailMessage()
-    sender = required_env("SMTP_USER")
+    sender = required_env("GMAIL_USER")
     message["From"] = sender
     message["To"] = ", ".join(recipients())
     message["Subject"] = subject
     message.set_content(plain_body)
     message.add_alternative(html_body, subtype="html")
 
-    host = os.getenv("SMTP_HOST", "smtp.gmail.com")
-    port = int(os.getenv("SMTP_PORT", "587"))
-    security = os.getenv("SMTP_SECURITY", "starttls").strip().lower()
-    password = required_env("SMTP_PASSWORD")
-    context = ssl.create_default_context()
-    if security not in {"ssl", "starttls"}:
-        raise RuntimeError("SMTP_SECURITY должен быть ssl или starttls")
-    last_error: Exception | None = None
+    # Gmail API accepts an RFC 2822 MIME message encoded as base64url.
+    raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+    body = json.dumps({"raw": raw_message}).encode("utf-8")
+    access_token = get_gmail_access_token()
+    endpoint = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
     for attempt in range(3):
+        request = Request(
+            endpoint,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
         try:
-            if security == "ssl":
-                with smtplib.SMTP_SSL(host, port, context=context, timeout=30) as smtp:
-                    smtp.login(sender, password)
-                    smtp.send_message(message)
-            else:
-                with smtplib.SMTP(host, port, timeout=30) as smtp:
-                    smtp.ehlo()
-                    smtp.starttls(context=context)
-                    smtp.ehlo()
-                    smtp.login(sender, password)
-                    smtp.send_message(message)
-            print(f"Email sent: {subject}")
+            with urlopen(request, timeout=30) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            message_id = result.get("id", "unknown")
+            print(f"Email accepted by Gmail API: {subject}; message_id={message_id}")
             return
-        except (OSError, smtplib.SMTPException) as exc:
-            last_error = exc
+        except HTTPError as exc:
+            detail = response_error(exc)
+            if exc.code == 401 and attempt == 0:
+                access_token = get_gmail_access_token()
+                continue
+            if exc.code in {429, 500, 502, 503, 504} and attempt < 2:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise RuntimeError(
+                f"Gmail API вернул HTTP {exc.code}: {detail}"
+            ) from None
+        except (URLError, TimeoutError, ValueError) as exc:
             if attempt < 2:
                 time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"Не удалось отправить письмо через SMTP: {last_error}")
+                continue
+            raise RuntimeError(f"Ошибка запроса к Gmail API: {exc}") from None
+    raise RuntimeError("Не удалось отправить письмо через Gmail API после 3 попыток")
 
 
 def build_game_email(game: DailyGame, checked_at: datetime) -> tuple[str, str, str]:
