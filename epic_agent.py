@@ -188,16 +188,27 @@ def send_email(subject: str, plain_body: str, html_body: str) -> None:
     message.add_alternative(html_body, subtype="html")
 
     host = os.getenv("SMTP_HOST", "smtp.gmail.com")
-    port = int(os.getenv("SMTP_PORT", "465"))
+    port = int(os.getenv("SMTP_PORT", "587"))
+    security = os.getenv("SMTP_SECURITY", "starttls").strip().lower()
     password = required_env("SMTP_PASSWORD")
     context = ssl.create_default_context()
+    if security not in {"ssl", "starttls"}:
+        raise RuntimeError("SMTP_SECURITY должен быть ssl или starttls")
     last_error: Exception | None = None
 
     for attempt in range(3):
         try:
-            with smtplib.SMTP_SSL(host, port, context=context, timeout=30) as smtp:
-                smtp.login(sender, password)
-                smtp.send_message(message)
+            if security == "ssl":
+                with smtplib.SMTP_SSL(host, port, context=context, timeout=30) as smtp:
+                    smtp.login(sender, password)
+                    smtp.send_message(message)
+            else:
+                with smtplib.SMTP(host, port, timeout=30) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls(context=context)
+                    smtp.ehlo()
+                    smtp.login(sender, password)
+                    smtp.send_message(message)
             print(f"Email sent: {subject}")
             return
         except (OSError, smtplib.SMTPException) as exc:
