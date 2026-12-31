@@ -1,12 +1,9 @@
 name: Daily Epic giveaway email
 
 on:
-  # Run tests on every code update; sending is reserved for schedule/manual runs.
+  # Run tests on every code update; automated email sending is disabled.
   push:
     branches: [main]
-  schedule:
-    - cron: "7 16 * * *"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,26 +24,3 @@ jobs:
           python-version: "3.12"
       - name: Run automated tests
         run: python -m unittest discover -s tests -v
-
-  send-daily-email:
-    if: github.event_name != 'push'
-    needs: tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Check Epic and send email
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER }}
-          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
-          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
-          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          EPIC_COUNTRY: RU
-          EPIC_LOCALE: ru-RU
-        run: python epic_agent.py
